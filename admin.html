@@ -299,7 +299,7 @@
         .from("responses")
         .select("*")
         .eq("question_id", q.id)
-        .order("updated_at", { ascending: false });
+        .order("created_at", { ascending: true });
 
       if (error) return;
       currentResponses = data || [];
