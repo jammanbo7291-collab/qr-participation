@@ -59,7 +59,7 @@
     .btn.selected { border-color: #2563eb; background: #2563eb; color: #ffffff; }
     .btn.primary { background: #2563eb; border-color: #2563eb; color: #ffffff; margin-top: 12px; }
     .btn.primary:hover:not(:disabled) { background: #1d4ed8; }
-    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn:disabled { opacity: 0.65; cursor: not-allowed; }
     textarea {
       width: 100%;
       min-height: 110px;
@@ -74,6 +74,56 @@
     textarea:focus { outline: none; border-color: #2563eb; }
     .msg { margin-top: 14px; font-size: 14px; font-weight: 600; color: #16a34a; min-height: 20px; }
     .msg.error { color: #dc2626; }
+    .stats-box {
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid #e2e8f0;
+      text-align: left;
+    }
+    .stats-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+      font-weight: 700;
+      color: #1e293b;
+      margin-bottom: 12px;
+    }
+    .bar-wrap { margin-bottom: 10px; }
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      margin-bottom: 4px;
+      color: #334155;
+    }
+    .bar-bg {
+      background: #e2e8f0;
+      border-radius: 999px;
+      height: 16px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      background: #2563eb;
+      height: 100%;
+      transition: width 0.35s ease;
+    }
+    .text-list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .text-chip {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 14px;
+      color: #1e293b;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
@@ -89,7 +139,6 @@
       window.SUPABASE_CONFIG.key
     );
 
-    // 브라우저별 익명 참여자 토큰 생성 및 유지 (20자 이상)
     function getParticipantToken() {
       let token = localStorage.getItem("qr_participant_token");
       if (!token || token.length < 20) {
@@ -131,9 +180,8 @@
       }
 
       saveAnswerLocal(qId, answer.trim());
-      if (msgEl) { msgEl.className = "msg"; msgEl.textContent = "응답이 저장되었습니다! (다시 선택/전송하여 수정 가능)"; }
-      
-      // 선택형 버튼 하이라이트 갱신
+      if (msgEl) { msgEl.className = "msg"; msgEl.textContent = "응답이 저장되었습니다! (마감 전까지 수정 가능)"; }
+
       document.querySelectorAll(".opt-btn").forEach(btn => {
         btn.classList.toggle("selected", btn.dataset.val === answer.trim());
       });
@@ -145,7 +193,78 @@
       }[m]));
     }
 
-    function renderState(data) {
+    async function loadAndRenderStats(q) {
+      const statsEl = document.getElementById("stats-area");
+      if (!statsEl) return;
+
+      const { data, error } = await supabaseClient.rpc("get_question_stats", {
+        p_question_id: q.id
+      });
+
+      if (error || !data || !data.allowed) {
+        statsEl.innerHTML = `<p class="desc">통계를 불러오지 못했습니다.</p>`;
+        return;
+      }
+
+      const total = Number(data.total || 0);
+      const counts = data.counts || {};
+
+      if (q.question_type === "text") {
+        const list = Array.isArray(data.text_answers) ? data.text_answers : [];
+        statsEl.innerHTML = `
+          <div class="stats-header">
+            <span>응답 결과</span>
+            <span>총 ${total}명 참여</span>
+          </div>
+          ${
+            list.length === 0
+              ? `<p class="desc">제출된 응답이 없습니다.</p>`
+              : `<div class="text-list">${list.map(t => `<div class="text-chip">${escapeHtml(t)}</div>`).join("")}</div>`
+          }
+        `;
+        return;
+      }
+
+      const labelMap = {};
+      if (q.question_type === "ox") {
+        labelMap["O"] = 0;
+        labelMap["X"] = 0;
+      } else if (q.question_type === "agree") {
+        labelMap["찬성"] = 0;
+        labelMap["반대"] = 0;
+      } else if (q.question_type === "choice" && Array.isArray(q.options)) {
+        q.options.forEach(o => { labelMap[o] = 0; });
+      }
+
+      Object.entries(counts).forEach(([k, v]) => {
+        labelMap[k] = Number(v || 0);
+      });
+
+      const barsHtml = Object.entries(labelMap).map(([label, cnt]) => {
+        const pct = total > 0 ? Math.round((cnt / total) * 100) : 0;
+        return `
+          <div class="bar-wrap">
+            <div class="bar-label">
+              <span>${escapeHtml(label)}</span>
+              <span>${cnt}명 (${pct}%)</span>
+            </div>
+            <div class="bar-bg">
+              <div class="bar-fill" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      statsEl.innerHTML = `
+        <div class="stats-header">
+          <span>응답 통계</span>
+          <span>총 ${total}명 참여</span>
+        </div>
+        ${barsHtml}
+      `;
+    }
+
+    async function renderState(data) {
       const status = data?.status || "waiting";
       const q = data?.question;
 
@@ -177,30 +296,32 @@
         : `<div class="badge open">진행 중</div>`;
 
       let inputHtml = "";
-      if (q.question_type === "ox") {
+      if (isClosed) {
+        inputHtml = `<div class="stats-box" id="stats-area"><p class="desc">통계를 집계 중입니다...</p></div>`;
+      } else if (q.question_type === "ox") {
         inputHtml = `
           <div class="options row">
-            <button class="btn opt-btn ${saved === 'O' ? 'selected' : ''}" data-val="O" ${isClosed ? 'disabled' : ''}>O</button>
-            <button class="btn opt-btn ${saved === 'X' ? 'selected' : ''}" data-val="X" ${isClosed ? 'disabled' : ''}>X</button>
+            <button class="btn opt-btn ${saved === 'O' ? 'selected' : ''}" data-val="O">O</button>
+            <button class="btn opt-btn ${saved === 'X' ? 'selected' : ''}" data-val="X">X</button>
           </div>`;
       } else if (q.question_type === "agree") {
         inputHtml = `
           <div class="options row">
-            <button class="btn opt-btn ${saved === '찬성' ? 'selected' : ''}" data-val="찬성" ${isClosed ? 'disabled' : ''}>찬성</button>
-            <button class="btn opt-btn ${saved === '반대' ? 'selected' : ''}" data-val="반대" ${isClosed ? 'disabled' : ''}>반대</button>
+            <button class="btn opt-btn ${saved === '찬성' ? 'selected' : ''}" data-val="찬성">찬성</button>
+            <button class="btn opt-btn ${saved === '반대' ? 'selected' : ''}" data-val="반대">반대</button>
           </div>`;
       } else if (q.question_type === "choice") {
         const opts = Array.isArray(q.options) ? q.options : [];
         inputHtml = `<div class="options">` +
           opts.map(opt => `
-            <button class="btn opt-btn ${saved === opt ? 'selected' : ''}" data-val="${escapeHtml(opt)}" ${isClosed ? 'disabled' : ''}>
+            <button class="btn opt-btn ${saved === opt ? 'selected' : ''}" data-val="${escapeHtml(opt)}">
               ${escapeHtml(opt)}
             </button>
           `).join("") + `</div>`;
       } else {
         inputHtml = `
-          <textarea id="text-ans" placeholder="여기에 생각을 자유롭게 입력해 주세요." ${isClosed ? 'disabled' : ''}>${escapeHtml(saved)}</textarea>
-          <button class="btn primary" id="submit-text" ${isClosed ? 'disabled' : ''}>응답 제출</button>
+          <textarea id="text-ans" placeholder="여기에 생각을 자유롭게 입력해 주세요.">${escapeHtml(saved)}</textarea>
+          <button class="btn primary" id="submit-text">응답 제출</button>
         `;
       }
 
@@ -208,10 +329,12 @@
         ${badgeHtml}
         <h1>${escapeHtml(q.title)}</h1>
         ${inputHtml}
-        <div class="msg" id="msg">${isClosed ? '응답이 마감되었습니다.' : (saved ? '이전 응답이 저장되어 있습니다.' : '')}</div>
+        ${!isClosed ? `<div class="msg" id="msg">${saved ? '이전 응답이 저장되어 있습니다.' : ''}</div>` : ''}
       `;
 
-      if (!isClosed) {
+      if (isClosed) {
+        await loadAndRenderStats(q);
+      } else {
         document.querySelectorAll(".opt-btn").forEach(btn => {
           btn.addEventListener("click", () => submitAnswer(q.id, btn.dataset.val));
         });
@@ -232,13 +355,11 @@
         app.innerHTML = `<div class="badge closed">오류</div><h1>연결 실패</h1><p class="desc">config.js 설정을 확인해 주세요.</p>`;
         return;
       }
-      renderState(data);
+      await renderState(data);
     }
 
-    // 최초 상태 조회
     fetchCurrent();
 
-    // Supabase Realtime 구독 (관리자가 상태를 바꾸면 즉시 갱신)
     supabaseClient
       .channel("session_state_changes")
       .on("postgres_changes", { event: "*", schema: "public", table: "session_state" }, () => {
